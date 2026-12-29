@@ -64,11 +64,13 @@ class ExpressiveMainActivityPeer(private val activity: MainActivity) : MainActiv
     private var sipAvailable by mutableStateOf(false)
     private var sipTarget by mutableStateOf<String?>(null)
     private var compactFloatingBar by mutableStateOf(false)
+    private var floatingBarBlur by mutableStateOf(false)
     private var hideKeyboardOnScroll by mutableStateOf(true)
     private var groupContactsByName by mutableStateOf(true)
     private var bottomDialpadBackspace by mutableStateOf(true)
     private var hiddenNavItems by mutableStateOf<Set<String>>(emptySet())
     private var speedDial by mutableStateOf<Map<Int, SpeedDialEntry>>(emptyMap())
+    private var postCallEvent by mutableStateOf<PostCallEvent?>(null)
     private var job: Job? = null
     private var observing = false
     private var photoNumber: String? = null
@@ -128,6 +130,9 @@ class ExpressiveMainActivityPeer(private val activity: MainActivity) : MainActiv
                         groupContactsByName = groupContactsByName,
                         bottomDialpadBackspace = bottomDialpadBackspace,
                         hiddenNavItems = hiddenNavItems,
+                        floatingBarBlur = floatingBarBlur,
+                        postCallEvent = postCallEvent,
+                        onDismissPostCall = { postCallEvent = null },
                         onTab = { tab = it; query = "" }, onQuery = { query = it },
                         onDigits = { updateDigits(it) }, onKeypad = { keypad = it },
                         onSipCall = if (sipAvailable) ({ target -> sipTarget = target }) else null,
@@ -261,9 +266,12 @@ class ExpressiveMainActivityPeer(private val activity: MainActivity) : MainActiv
     }
     override fun onActivityResume() {
         sipAvailable = runCatching { SipAccounts.load(activity).accounts.any { it.enabled } }.getOrDefault(false)
+        PostCallSummaryStore.consumePending(activity)?.let { postCallEvent = it }
         speedDial = speedDialStore.load()
         compactFloatingBar = PreferenceManager.getDefaultSharedPreferences(activity)
             .getBoolean("compact_floating_bar", false)
+        floatingBarBlur = PreferenceManager.getDefaultSharedPreferences(activity)
+            .getBoolean("floating_bar_blur", false)
         hiddenNavItems = PreferenceManager.getDefaultSharedPreferences(activity)
             .getStringSet("hidden_nav_items", emptySet()) ?: emptySet()
         if (isTabHidden(tab)) tab = defaultTab()

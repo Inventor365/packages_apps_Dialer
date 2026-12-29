@@ -35,12 +35,15 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -54,6 +57,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.android.dialer.R
@@ -64,6 +68,9 @@ fun DialerHome(
     keypad: Boolean, compactFloatingBar: Boolean = false, hideKeyboardOnScroll: Boolean = true,
     groupContactsByName: Boolean = true, bottomDialpadBackspace: Boolean = true,
     hiddenNavItems: Set<String> = emptySet(),
+    floatingBarBlur: Boolean = false,
+    postCallEvent: PostCallEvent? = null,
+    onDismissPostCall: () -> Unit = {},
     onTab: (Int) -> Unit, onQuery: (String) -> Unit, onDigits: (String) -> String,
     onKeypad: (Boolean) -> Unit, onCall: (String) -> Unit, onVideo: (String) -> Unit, onVoicemail: () -> Unit,
     onPermissions: () -> Unit, onRetry: () -> Unit, onStar: (Person) -> Unit,
@@ -111,30 +118,55 @@ fun DialerHome(
     val recentContactMatches = remember(data.people, data.contactsAllowed, query, missedOnly) {
         if (query.isBlank() || missedOnly || !data.contactsAllowed) emptyList() else searchPeople(data.people, query)
     }
+    val glassBackdrop = rememberDialerGlassBackdrop()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    fun dismissSearchInput() {
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
+    }
+    fun placeCall(number: String) {
+        dismissSearchInput()
+        onCall(number)
+    }
     Scaffold(containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
-            Row(
-                Modifier.fillMaxWidth().navigationBarsPadding().imePadding()
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
+            AnimatedVisibility(
+                visible = !imeVisible,
+                enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    slideInVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { it / 2 },
+                exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { it / 2 }
             ) {
-                FloatingDialerBar(
-                    tab, labels, onTab, compactFloatingBar, hiddenNavItems,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                ExpressiveTile(
-                    onClick = { onKeypad(true) },
-                    modifier = Modifier.size(60.dp),
-                    restingRadius = 20.dp,
-                    pressedRadius = 15.dp,
-                    shadowElevation = 4.dp,
-                    contentPadding = PaddingValues(0.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
+                Row(
+                    Modifier.fillMaxWidth().navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Symbol(DialerSymbol.Keypad, stringResource(R.string.expressive_keypad), Modifier.size(26.dp))
+                    FloatingDialerBar(
+                        selected = tab,
+                        labels = labels,
+                        onSelect = onTab,
+                        compact = compactFloatingBar,
+                        hiddenItems = hiddenNavItems,
+                        glass = glassBackdrop.takeIf { floatingBarBlur },
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    ExpressiveTile(
+                        onClick = { onKeypad(true) },
+                        modifier = Modifier.size(60.dp),
+                        restingRadius = 20.dp,
+                        pressedRadius = 15.dp,
+                        shadowElevation = 4.dp,
+                        contentPadding = PaddingValues(0.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ) {
+                        Symbol(DialerSymbol.Keypad, stringResource(R.string.expressive_keypad), Modifier.size(26.dp))
+                    }
                 }
             }
         }) { padding ->
@@ -142,8 +174,6 @@ fun DialerHome(
         val contentInsets = PaddingValues(start = padding.calculateStartPadding(direction),
             top = padding.calculateTopPadding(), end = padding.calculateEndPadding(direction))
         val bottomClearance = padding.calculateBottomPadding()
-        val keyboard = LocalSoftwareKeyboardController.current
-        val focusManager = LocalFocusManager.current
         val lifecycleOwner = LocalView.current.findViewTreeLifecycleOwner()
         DisposableEffect(lifecycleOwner, focusManager, keyboard) {
             val observer = LifecycleEventObserver { _, event ->
@@ -155,17 +185,33 @@ fun DialerHome(
             lifecycleOwner?.lifecycle?.addObserver(observer)
             onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
         }
-        val keyboardScrollConnection = remember(hideKeyboardOnScroll, keyboard) {
+        val keyboardScrollConnection = remember(hideKeyboardOnScroll, keyboard, focusManager) {
             if (!hideKeyboardOnScroll) null else object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                     if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                        focusManager.clearFocus(force = true)
                         keyboard?.hide()
                     }
                     return Offset.Zero
                 }
             }
         }
-        Column(Modifier.padding(contentInsets).consumeWindowInsets(padding).fillMaxSize().widthIn(max = 840.dp)) {
+        Column(
+            Modifier
+                .padding(contentInsets)
+                .consumeWindowInsets(padding)
+                .fillMaxSize()
+                .widthIn(max = 840.dp)
+                .then(
+                    if (floatingBarBlur) {
+                        Modifier
+                            .dialerGlassSource(glassBackdrop)
+                            .background(MaterialTheme.colorScheme.surface)
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
             val liveCalls by VoipCalls.calls.collectAsState()
             liveCalls.forEach { call ->
                 FilledTonalButton(
@@ -211,6 +257,8 @@ fun DialerHome(
                     trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { onQuery("") }) {
                         Symbol(DialerSymbol.Close, stringResource(R.string.expressive_clear))
                     } }, singleLine = true, shape = CircleShape,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { dismissSearchInput() }),
                     colors = TextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
@@ -232,7 +280,7 @@ fun DialerHome(
                     loading -> ExpressiveLoading(stringResource(R.string.expressive_loading))
                     error -> EmptyDialerState(DialerSymbol.History, stringResource(R.string.expressive_load_failed),
                         stringResource(R.string.expressive_try_again), stringResource(R.string.expressive_retry), onRetry)
-                    page == 4 -> VoicemailScreen(onVoicemail, onSettings, bottomInset = bottomClearance)
+                    page == 4 -> VoicemailScreen(onVoicemail, onSettings, onCall = ::placeCall, bottomInset = bottomClearance)
                     page == 0 && !data.callsAllowed && data.calls.none { it.voipPackage != null } ||
                         page in 2..3 && !data.contactsAllowed ->
                         EmptyDialerState(DialerSymbol.People, stringResource(R.string.expressive_permission_title),
@@ -288,6 +336,7 @@ fun DialerHome(
                                             else showRecordings(call.name.ifBlank { call.number }, call.number)
                                         },
                                         onCall = {
+                                            dismissSearchInput()
                                             if (call.voipPackage != null) openVoipContact(call)
                                             else onCall(call.number)
                                         }, onRequestDelete = { delete = group },
@@ -299,7 +348,7 @@ fun DialerHome(
                             if (recentContactMatches.isNotEmpty()) {
                                 item(key = "search_contacts_label") { SectionLabel(stringResource(R.string.expressive_contacts)) }
                                 itemsIndexed(recentContactMatches, key = { _, it -> "search_contact_${it.id}:${it.number}" }) { index, contact ->
-                                    ContactRow(contact, onClick = { person = contact }, onCall = { onCall(contact.number) },
+                                    ContactRow(contact, onClick = { dismissSearchInput(); person = contact }, onCall = { placeCall(contact.number) },
                                         shape = dialerGroupedShape(index == 0, index == recentContactMatches.lastIndex),
                                         modifier = Modifier.animateItem())
                                 }
@@ -335,7 +384,7 @@ fun DialerHome(
                                                     Text(contact.name, style = MaterialTheme.typography.titleMediumEmphasized,
                                                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                    FilledTonalIconButton(onClick = { onCall(contact.number) }) {
+                                                    FilledTonalIconButton(onClick = { placeCall(contact.number) }) {
                                                         Symbol(DialerSymbol.Phone, stringResource(R.string.expressive_call_person, contact.name))
                                                     }
                                                 }
@@ -366,7 +415,7 @@ fun DialerHome(
                                                     Text(contact.number, Modifier.weight(1f).padding(horizontal = 12.dp),
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                    IconButton(onClick = { onCall(contact.number) }) {
+                                                    IconButton(onClick = { placeCall(contact.number) }) {
                                                         Symbol(DialerSymbol.Phone, stringResource(R.string.expressive_call_person, group.name))
                                                     }
                                                 }
@@ -376,7 +425,7 @@ fun DialerHome(
                                     }
                                 }
                             } else itemsIndexed(contacts, key = { _, contact -> "${contact.id}:${contact.number}" }) { index, contact ->
-                                ContactRow(contact, onClick = { person = contact }, onCall = { onCall(contact.number) },
+                                ContactRow(contact, onClick = { dismissSearchInput(); person = contact }, onCall = { placeCall(contact.number) },
                                     shape = dialerGroupedShape(index == 0, index == contacts.lastIndex),
                                     modifier = Modifier.animateItem())
                             }
@@ -425,6 +474,37 @@ fun DialerHome(
             text = { Text(selected.typeLabel()) }, confirmButton = {
                 TextButton(onClick = { delete = selectedGroup; recent = null }) { Text(stringResource(R.string.expressive_delete_history)) }
             }, dismissButton = { TextButton(onClick = { recent = null }) { Text(stringResource(R.string.expressive_cancel)) } })
+    }
+    postCallEvent?.let { event ->
+        val matchedContact = remember(data.people, event.number) {
+            data.people.firstOrNull { PhoneNumberUtils.compare(it.number, event.number) }
+        }
+        val displayName = matchedContact?.name?.takeIf { it.isNotBlank() } ?: event.number
+        PostCallSummarySheet(
+            event = event,
+            contact = matchedContact,
+            onDismiss = onDismissPostCall,
+            onCall = { onDismissPostCall(); onCall(event.number) },
+            onMessage = { onDismissPostCall(); onMessage(event.number) },
+            onWhatsApp = { onDismissPostCall(); onWhatsApp(event.number) },
+            onSaveContact = { onDismissPostCall(); onAddContact(event.number) },
+            onRemind = {
+                onDismissPostCall()
+                remind = RecentCall(
+                    id = -event.disconnectTimeMillis,
+                    name = matchedContact?.name.orEmpty(),
+                    number = event.number,
+                    date = event.disconnectTimeMillis,
+                    duration = event.durationSeconds,
+                    type = if (event.isIncoming) Calls.INCOMING_TYPE else Calls.OUTGOING_TYPE,
+                    presentation = Calls.PRESENTATION_ALLOWED
+                )
+            },
+            onRecordings = {
+                onDismissPostCall()
+                showRecordings(displayName, event.number)
+            }
+        )
     }
     remind?.let { selected ->
         val name = selected.displayName()
